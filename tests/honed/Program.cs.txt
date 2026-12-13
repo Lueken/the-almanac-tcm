@@ -76,6 +76,7 @@ static class Program
             Check((int)normalize.Invoke(null, new object[] { bad })! == 0, "invalid config disabled");
         TestQuenchRoll();
         TestShatterSalvage();
+        TestToolsmithAssembly();
         Console.WriteLine($"PASS: {checks} combat, configuration and salvage checks.");
     }
 
@@ -117,6 +118,39 @@ static class Program
         var assembled = new ItemStack(metal);
         assembled.Attributes.SetItemstack("tinkeredToolHead", piece);
         Check(Refund(assembled, 27) == 13, "Toolsmith fitted head keeps its allowance");
+    }
+
+    // 0.6.6 regression: Toolsmith 1.2.17 calls OnCreatedByCrafting with a placeholder
+    // GridRecipe that has no ingredients. 0.6.5 asked it for RecipeIngredients, which VS 1.22
+    // throws on, and the server disconnected the player assembling the tool.
+    static void TestToolsmithAssembly()
+    {
+        var salvage = typeof(MetDomain).Assembly.GetType("AlmanacTcm.Domains.SmithingSalvage")!;
+        var assembled = AccessTools.Method(salvage, "Assembled");
+        var voxels = AccessTools.Field(salvage, "voxelsIn");
+        var api = DispatchProxy.Create<ICoreAPI, Stub>();
+        ((Stub)(object)api).Answer = method => method.Name == "get_Side" ? EnumAppSide.Server : null;
+        var metal = new HotItem();
+        var head = new ItemStack(metal);
+        head.Attributes.SetDouble("almanactcm:shatterBitsPerPiece", 13);
+        var placeholder = new GridRecipe { Name = new AssetLocation("toolsmith:inhandtinkertoolcrafting") };
+        ItemStack Assemble(System.Func<ItemStack, ICoreAPI, int> measure)
+        {
+            voxels.SetValue(null, measure);
+            // Head, handle and binding, as TinkeringUtility.AssembleFullTool passes them.
+            var parts = new ItemSlot[] { new DummySlot(head.Clone()), new DummySlot(new ItemStack(metal)), new DummySlot(new ItemStack(metal)) };
+            var output = new DummySlot(new ItemStack(new Item { Tool = EnumTool.Axe }));
+            assembled.Invoke(null, new object[] { parts, output, placeholder, api });
+            return output.Itemstack;
+        }
+        try
+        {
+            var tool = Assemble((_, _) => 0);
+            Check(tool.Attributes.GetDouble("almanactcm:shatterBitsPerPiece", -1) == 13, "Toolsmith placeholder recipe keeps the head's allowance");
+            tool = Assemble((_, _) => throw new InvalidOperationException("test failure"));
+            Check(!tool.Attributes.HasAttribute("almanactcm:shatterBitsPerPiece"), "a salvage failure is skipped, not thrown");
+        }
+        finally { voxels.SetValue(null, null); }
     }
 
     sealed class Roll : Random

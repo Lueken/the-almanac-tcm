@@ -16,8 +16,9 @@ substitutes for world-dependent stat composition; these checks are not an in-gam
 It also sends 0/1/3 bonuses through real protobuf serialization and the client config handler.
 The harness also exercises the server-configured stone oven gate and the compiled 1.22.7
 cooling method with a fixed random draw. Salvage cases cover the 40-bit example,
-worn and legacy items, zero refunds, stacked outputs and fitted Toolsmith heads.
-Expected output: `PASS: 72 combat, configuration and salvage checks.`
+worn and legacy items, zero refunds, stacked outputs, fitted Toolsmith heads and
+Toolsmith's ingredient-less assembly recipe (the 0.6.6 crash).
+Expected output: `PASS: 74 combat, configuration and salvage checks.`
 
 See [NOTES.md](NOTES.md) for the diagnosis and required in-game smoke checks.
 

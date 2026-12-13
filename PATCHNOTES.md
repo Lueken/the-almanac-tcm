@@ -4,6 +4,11 @@ The Almanac: Trades, Callings & Mastery.
 
 ---
 
+## 0.6.6
+
+- Fixed a 0.6.5 crash that disconnected players when they finished assembling a Toolsmith tool, by hand or at the workbench, with Smithing+ or Smithing++ installed. It happened when a smith above the rank that earns bonus bits had split the head on the anvil. Affected heads assemble normally now and keep their limited shatter refund. Upgrade both server and clients.
+- If TCM's smithing salvage accounting fails for any other reason, it is skipped and logged once. The game action goes ahead and the shatter refund falls back to the amount from before 0.6.5.
+
 ## 0.6.5
 
 - Grandmaster Honed weapons now use the same armor-piercing bonus on the client and server with Combat Overhaul Fork. Existing weapons pick up the fix when both sides update.

@@ -50,12 +50,31 @@ internal static class SmithingSalvage
         Hook(refund, nameof(ClampSalvage), false);
     }
 
+    // 2026-12-13 (0.6.6): every hook in this class runs inside an anvil, crafting or recovery
+    // call a player is waiting on, and a throw there disconnects them. 0.6.5 shipped one:
+    // Toolsmith assembly kicked any player whose head carried a salvage allowance. A failure
+    // now skips only the salvage bookkeeping, leaves the game's own result untouched (the
+    // shatter refund falls back to the uncapped pre-0.6.5 amount), and warns once per hook.
+    private static readonly HashSet<string> reported = new();
+
+    private static void Skip(ICoreAPI? api, string hook, Exception ex)
+    {
+        lock (reported) if (!reported.Add(hook)) return;
+        string message = $"Smithing salvage {hook} skipped: {ex.GetType().Name}: {ex.Message}";
+        if (api?.Logger != null) TcmLog.Warn(api, message);
+        else Console.Error.WriteLine($"[almanactcm:met] {message}");
+    }
+
     internal static void MarkBonus(ItemStack work) => work.Attributes.SetBool(Bonus, true);
 
     internal static void ObserveSplit(ItemStack work, BlockEntityAnvil anvil)
     {
-        if (!work.Attributes.HasAttribute(Balance))
-            work.Attributes.SetDouble(Balance, MetalValue(CountMetal(anvil.Voxels) + 1));
+        try
+        {
+            if (!work.Attributes.HasAttribute(Balance))
+                work.Attributes.SetDouble(Balance, MetalValue(CountMetal(anvil.Voxels) + 1));
+        }
+        catch (Exception ex) { Skip(anvil?.Api, nameof(ObserveSplit), ex); }
     }
 
     private static int CountMetal(byte[,,] voxels)
@@ -70,33 +89,47 @@ internal static class SmithingSalvage
 
     // Observe only a successful insertion. Replacing an unfinished piece restores its
     // saved balance; placing a second ingot adds only that ingot's value.
+    // The placement itself always runs exactly once, outside the guard; only the
+    // bookkeeping around it can be skipped.
     private static ItemStack? Place(IAnvilWorkable workable, ItemStack input, BlockEntityAnvil anvil)
     {
         if (anvil.Api.Side != EnumAppSide.Server) return workable.TryPlaceOn(input, anvil);
         var previous = anvil.WorkItemStack;
-        int before = previous == null ? 0 : CountMetal(anvil.Voxels);
+        int before;
+        try { before = previous == null ? 0 : CountMetal(anvil.Voxels); }
+        catch (Exception ex) { Skip(anvil.Api, nameof(Place), ex); return workable.TryPlaceOn(input, anvil); }
         var placed = workable.TryPlaceOn(input, anvil);
-        if (placed == null || previous?.Collectible is ItemWorkItem { isBlisterSteel: true }) return placed;
+        try { Placed(placed, previous, before, input, anvil); }
+        catch (Exception ex) { Skip(anvil.Api, nameof(Place), ex); }
+        return placed;
+    }
+
+    private static void Placed(ItemStack? placed, ItemStack? previous, int before, ItemStack input, BlockEntityAnvil anvil)
+    {
+        if (placed == null || previous?.Collectible is ItemWorkItem { isBlisterSteel: true }) return;
         var work = previous ?? placed;
-        if (previous == null && placed.Attributes.HasAttribute(Balance)) return placed;
+        if (previous == null && placed.Attributes.HasAttribute(Balance)) return;
         double existing = previous?.Attributes.GetDouble(Balance, MetalValue(before)) ?? 0;
         double added = input.Collectible is ItemIngot ? BitsPerIngot
             : MetalValue(Math.Max(0, CountMetal(anvil.Voxels) - before));
         double? carried = SavedAllowance(input);
         work.Attributes.SetDouble(Balance, existing + (carried ?? added));
         if (carried.HasValue) MarkBonus(work);
-        return placed;
     }
 
     // The getter is reached only after the upstream threshold and material checks.
     // Both a successful inventory transfer and its ground-drop fallback pay this stack.
     private static ItemStack? RecordPayout(ItemStack? bits, BlockEntityAnvil anvil)
     {
-        var work = anvil.WorkItemStack;
-        if (bits == null || work == null) return bits;
-        double remaining = work.Attributes.HasAttribute(Balance) ? work.Attributes.GetDouble(Balance)
-            : MetalValue(CountMetal(anvil.Voxels) + 1); // older in-progress work, first observed paid split
-        work.Attributes.SetDouble(Balance, remaining - bits.StackSize);
+        try
+        {
+            var work = anvil.WorkItemStack;
+            if (bits == null || work == null) return bits;
+            double remaining = work.Attributes.HasAttribute(Balance) ? work.Attributes.GetDouble(Balance)
+                : MetalValue(CountMetal(anvil.Voxels) + 1); // older in-progress work, first observed paid split
+            work.Attributes.SetDouble(Balance, remaining - bits.StackSize);
+        }
+        catch (Exception ex) { Skip(anvil?.Api, nameof(RecordPayout), ex); }
         return bits;
     }
 
@@ -104,12 +137,16 @@ internal static class SmithingSalvage
     // Ordinary products retain their existing stacking attributes.
     private static ItemStack Finish(ItemStack result, BlockEntityAnvil anvil)
     {
-        var work = anvil.WorkItemStack;
-        if (anvil.Api.Side != EnumAppSide.Server || work?.Attributes.GetBool(Bonus) != true
-            || !work.Attributes.HasAttribute(Balance) || result.StackSize <= 0) return result;
-        double available = Math.Max(0, work.Attributes.GetDouble(Balance));
-        if (MetPatches.CarriesMakersMark(result, anvil.Api) || FullSalvage(voxelsIn!(result, anvil.Api)) > available + 0.000001)
-            result.Attributes.SetDouble(Allowance, available / result.StackSize);
+        try
+        {
+            var work = anvil.WorkItemStack;
+            if (anvil.Api.Side != EnumAppSide.Server || work?.Attributes.GetBool(Bonus) != true
+                || !work.Attributes.HasAttribute(Balance) || result.StackSize <= 0) return result;
+            double available = Math.Max(0, work.Attributes.GetDouble(Balance));
+            if (MetPatches.CarriesMakersMark(result, anvil.Api) || FullSalvage(voxelsIn!(result, anvil.Api)) > available + 0.000001)
+                result.Attributes.SetDouble(Allowance, available / result.StackSize);
+        }
+        catch (Exception ex) { Skip(anvil?.Api, nameof(Finish), ex); }
         return result;
     }
 
@@ -121,7 +158,26 @@ internal static class SmithingSalvage
         return head?.Attributes.HasAttribute(Allowance) == true ? head.Attributes.GetDouble(Allowance) : null;
     }
 
+    // How many of this part the recipe used up. Toolsmith 1.2.17 assembles tools with a
+    // placeholder GridRecipe that has no ingredients (toolsmith:inhandtinkertoolcrafting by
+    // hand, an unnamed one at the workbench) and consumes every part it passes: head, handle
+    // and the optional binding. VS 1.22's GridRecipe.RecipeIngredients getter throws for such a
+    // recipe, so read the resolved array directly and treat "none" as one of each input.
+    private static int Consumed(IRecipeBase? recipe, ItemStack part)
+    {
+        if (recipe is not GridRecipe { ResolvedIngredients: { } ingredients }) return 1;
+        foreach (var ing in ingredients)
+            if (ing != null && ing.SatisfiesAsIngredient(part, false)) return ing.Consume ? ing.Quantity : 0;
+        return 0;   // A forged part used as a crafting tool stays in its slot.
+    }
+
     private static void Assembled(ItemSlot[] allInputSlots, ItemSlot outputSlot, IRecipeBase byRecipe, ICoreAPI ___api)
+    {
+        try { AssembledCore(allInputSlots, outputSlot, byRecipe, ___api); }
+        catch (Exception ex) { Skip(___api, nameof(Assembled), ex); }
+    }
+
+    private static void AssembledCore(ItemSlot[] allInputSlots, ItemSlot outputSlot, IRecipeBase byRecipe, ICoreAPI ___api)
     {
         var output = outputSlot?.Itemstack;
         if (___api?.Side != EnumAppSide.Server || output == null
@@ -133,15 +189,7 @@ internal static class SmithingSalvage
         foreach (var input in allInputSlots)
         {
             if (input?.Itemstack is not {} part || part.StackSize <= 0) continue;
-            // A forged part used as a crafting tool stays in its slot.
-            int consumed = 1;
-            if (byRecipe is GridRecipe grid)
-            {
-                consumed = 0;
-                foreach (var ingredient in grid.RecipeIngredients)
-                    if (ingredient is CraftingRecipeIngredient ing && ing.SatisfiesAsIngredient(part, false))
-                    { consumed = ing.Consume ? ing.Quantity : 0; break; }
-            }
+            int consumed = Consumed(byRecipe, part);
             if (consumed <= 0) continue;
             double? allowance = SavedAllowance(part);
             cappedPartConsumed |= allowance.HasValue;
@@ -151,6 +199,12 @@ internal static class SmithingSalvage
     }
 
     private static void ClampSalvage(ItemStack brokenStack, ref ItemStack? __result)
+    {
+        try { ClampSalvageCore(brokenStack, ref __result); }
+        catch (Exception ex) { Skip(null, nameof(ClampSalvage), ex); }
+    }
+
+    private static void ClampSalvageCore(ItemStack brokenStack, ref ItemStack? __result)
     {
         if (__result == null) return;
         double limit;

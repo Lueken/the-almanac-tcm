@@ -1,5 +1,27 @@
 # Release status
 
+## 0.6.6 Toolsmith assembly crash hotfix: built 2026-12-13, not yet published
+
+- **Toolsmith assembly disconnect** (reported on Discord 2026-11-25; crash logs in
+  pastebin Syf8TdDK and the reporter's crash.rtf). `SmithingSalvage.Assembled`, new in 0.6.5,
+  read `GridRecipe.RecipeIngredients` on Toolsmith 1.2.17's placeholder recipe, which has no
+  ingredients. VS 1.22 throws in that case. It only fires for heads carrying a salvage allowance,
+  meaning a Smithing+ split by a smith whose bit-recovery scale is above 1.0. The fix reads
+  `ResolvedIngredients` directly and counts each input once when the recipe has none.
+- **Salvage hooks guarded.** Place, RecordPayout, Finish, ClampSalvage and ObserveSplit
+  now skip their bookkeeping on failure and warn once per hook.
+- **Anvil-lag index.** `MetSmithingPlusAnvilLag` reads `ResolvedIngredients` too. Its null check
+  on the throwing getter could never fire. The index contents are the same.
+- 0.6.5 was released uncommitted; it was committed as-shipped (55c79f0) before this work.
+- **Validated:** Release and Debug builds against VS 1.22.7, with no new warnings.
+  `tests/honed` now passes 74 checks (72 plus 2 new): Toolsmith's placeholder recipe
+  keeps the head's allowance, and a failing salvage calculation is skipped. The new case
+  reproduced the reporter's exception against the 0.6.5 DLL before the fix. Release ZIP
+  `Releases/almanactcm_0.6.6.zip` has the same 27 entries as 0.6.5, with only the DLL and
+  modinfo changed.
+- **Open:** an in-game check with a split, bonus-flagged head assembled by hand and at the
+  Toolsmith workbench, with Smithing++ installed. Then publish to ModDB and deploy to The Quire.
+
 ## 0.6.5 feedback fixes — shipped 2026-11-23
 
 Published on [ModDB](https://mods.vintagestory.at/almanactcm). On 2026-11-24 the public

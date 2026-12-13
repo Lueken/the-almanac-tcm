@@ -166,8 +166,11 @@ public static class MetSmithingPlusAnvilLag
             for (int i = 0; i < recipes.Count; i++)
             {
                 var recipe = recipes[i];
-                var ingredients = (recipe as IRecipeBase)?.RecipeIngredients;
-                if (ingredients == null) continue;
+                // 2026-12-13 (0.6.6): VS 1.22's RecipeIngredients getter throws, rather than
+                // returning null, for a grid recipe with no ingredients, and the null check here
+                // could never fire. Its fallback (unresolved Ingredients) has no ResolvedItemStack
+                // and was skipped below anyway, so reading the resolved array is the same index.
+                if (recipe?.ResolvedIngredients is not { } ingredients) continue;
                 foreach (var ing in ingredients)
                 {
                     var ingCode = ing?.ResolvedItemStack?.Collectible?.Code;
