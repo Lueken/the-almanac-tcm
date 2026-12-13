@@ -115,6 +115,14 @@ public class ClientConfigPacket
     /// Display only; the server re-checks the cap before granting anything.</summary>
     public int gmDomainCap = 2;
 
+    // Appended wire ID; 7/8 reserved for the existing kin/cap fields above.
+    [ProtoMember(9)]
+    [DefaultValue(1)]
+    public int honedArmorPierce = 1;
+
+    [ProtoMember(10), DefaultValue(9)]
+    public int ovenGateLevel = 9;
+
     public ClientConfigPacket() { }
 
     public ClientConfigPacket(bool alloyLedgerGated, bool growerEyeFar,

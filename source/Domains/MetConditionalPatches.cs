@@ -466,41 +466,32 @@ public static class MetConditionalPatches
         /// Doubles as the Axis-1 crumble seam (0.4.10): when the strike prefix rolled
         /// an Untrained over-strike for this split, the sheared bit crumbles to scale,
         /// skip the recovery entirely, no bit and no split-count credit.</summary>
-        public static bool Prefix(IPlayer byPlayer, ItemStack workItemStack)
+        public static bool Prefix(Vintagestory.GameContent.BlockEntityAnvil __0, IPlayer byPlayer, ItemStack workItemStack)
         {
+            if (workItemStack != null) SmithingSalvage.ObserveSplit(workItemStack, __0);
             if (byPlayer != null && MetPatches.ConsumeCrumble(byPlayer)) return false;
             if (byPlayer == null || workItemStack == null) return true;
             double scale = MetDomain.RankLinear(MetLevel(byPlayer),
                 Knob(MetDomain.BitRecoveryUntrained, 0.7),
                 Knob(MetDomain.BitRecoveryGm, 1.3));
+            if (scale > 1.0) SmithingSalvage.MarkBonus(workItemStack);
             if (scale == 1.0) return true;
 
-            float perSplit = 1f / VoxelsPerBit();
+            float perSplit = 1f / VoxelsPerBit;
             float seeded = workItemStack.TempAttributes.GetFloat("sp:splitCount")
                 + (float)((scale - 1.0) * perSplit);
             workItemStack.TempAttributes.SetFloat("sp:splitCount", Math.Max(seeded, 0f));
             return true;
         }
 
-        private static float cachedVoxelsPerBit;
+        internal static float VoxelsPerBit { get; private set; } = 2.1f;
 
-        private static float VoxelsPerBit()
+        internal static void ReadConfig()
         {
-            if (cachedVoxelsPerBit > 0) return cachedVoxelsPerBit;
-            try
-            {
-                object? config = AccessTools.Property(AccessTools.TypeByName("SmithingPlus.Core"), "Config")
-                    ?.GetValue(null);
-                object? value = config == null ? null
-                    : AccessTools.Property(config.GetType(), "VoxelsPerBit")?.GetValue(config)
-                      ?? AccessTools.Field(config.GetType(), "VoxelsPerBit")?.GetValue(config);
-                cachedVoxelsPerBit = value is float f && f > 0 ? f : 2.1f;
-            }
-            catch (Exception)
-            {
-                cachedVoxelsPerBit = 2.1f;
-            }
-            return cachedVoxelsPerBit;
+            object? config = AccessTools.Property(AccessTools.TypeByName("SmithingPlus.Core"), "Config")?.GetValue(null);
+            object? value = config == null ? null : AccessTools.Property(config.GetType(), "VoxelsPerBit")?.GetValue(config)
+                ?? AccessTools.Field(config.GetType(), "VoxelsPerBit")?.GetValue(config);
+            VoxelsPerBit = value is float f && float.IsFinite(f) && f > 0 ? f : 2.1f;
         }
     }
 
@@ -525,6 +516,7 @@ public static class MetConditionalPatches
         }
         harmony.Patch(method,
             prefix: new HarmonyMethod(AccessTools.Method(typeof(BitRecoveryPatch), "Prefix")));
+        SmithingSalvage.Patch(api, harmony, method);
         TcmLog.Info(api, "Axis 4 bit-recovery scaling hooked to Smithing+");
     }
 

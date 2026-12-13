@@ -572,7 +572,8 @@ public static class FarPatches
         IPlayer? planter = api.World.PlayerByUid(uid);
         if (planter == null)
         {
-            TcmLog.Cat(api, "far", $"bush cutting ROOTED at {pos} but the planter is unknown or offline; uncredited");
+            Core?.Ledger?.LogOffline(uid, uid, FarDomain.Code, FarDomain.TechGrafting,
+                HashCode.Combine("bushroot", pos.X, pos.Y, pos.Z));
             return;
         }
         Core?.Ledger?.Log(planter, FarDomain.Code, FarDomain.TechGrafting,
@@ -613,7 +614,11 @@ public static class FarPatches
             IPlayer? owner = uid == null ? null : be.Api.World.PlayerByUid(uid);
             if (owner == null)
             {
-                TcmLog.Cat(be.Api, "far", $"cutting TOOK at {__state.Pos} but the placer is unknown or offline; uncredited");
+                if (uid == null) return;
+                Core?.Ledger?.LogOffline(uid, uid, FarDomain.Code, FarDomain.TechGrafting,
+                    HashCode.Combine("graft", __state.Pos.X, __state.Pos.Y, __state.Pos.Z));
+                if (scionId != null && be.Api is ICoreServerAPI api)
+                    FarFamiliarity.BumpOfflineHarvest(api, uid, scionId);
                 return;
             }
             TcmLog.Cat(be.Api, "far", $"cutting TOOK at {__state.Pos} -> grafting credit for {owner.PlayerName}");

@@ -127,7 +127,7 @@ public static class BreTurnSystem
     /// phase, verb, and the next fire time for the foresight read.</summary>
     private static readonly Dictionary<string, (int phase, int verb, double nextFireAtHours)> clientDisplay = new();
 
-    private static string PosKey(BlockPos pos) => $"{pos.X}/{pos.Y}/{pos.Z}";
+    private static string PosKey(BlockPos pos) => $"{pos.X}/{pos.InternalY}/{pos.Z}";
 
     /// <summary>What the client knows of a cask, for the barrel read. phase PhaseNone with a
     /// positive nextFireAtHours means quiet now but a turn is coming (the foresight line).</summary>
@@ -142,7 +142,7 @@ public static class BreTurnSystem
     // Every read is guarded: a vessel that stops mirroring the shape degrades to "full batch",
     // never to an exception on a 3-second tick.
 
-    private static bool VesselSealed(BlockEntity be)
+    internal static bool VesselSealed(BlockEntity be)
     {
         if (be is BlockEntityBarrel b) return b.Sealed;
         try { return Traverse.Create(be).Field("Sealed").GetValue<bool>(); }
@@ -422,6 +422,10 @@ public static class BreTurnSystem
     }
 
     /// <summary>A vessel broken, unsealed early, or resealed: its turn state goes with it.</summary>
+    public static void ClearServerState() => states.Clear();
+    public static void ClearClientState() => clientDisplay.Clear();
+    public static void DropDisplay(BlockPos pos) => clientDisplay.Remove(PosKey(pos));
+
     public static void Drop(BlockPos pos) => states.Remove(PosKey(pos));
 
     // ------------------------------------------------------------ tree ride-along
@@ -441,6 +445,7 @@ public static class BreTurnSystem
         if (be?.Api?.Side != EnumAppSide.Server || be.Pos == null) return;
         if (states.TryGetValue(PosKey(be.Pos), out var st))
             tree.SetString(TreeKey, st.Pack());
+        else tree.RemoveAttribute(TreeKey);
     }
 
     [HarmonyPatch(typeof(BlockEntityBarrel), nameof(BlockEntityBarrel.FromTreeAttributes))]
@@ -461,16 +466,16 @@ public static class BreTurnSystem
 
             if (worldForResolving.Side == EnumAppSide.Server)
             {
-                if (packed == null) return;
-                var st = TurnState.Unpack(packed);
+                var st = packed == null ? null : TurnState.Unpack(packed);
                 if (st != null) states[PosKey(pos)] = st;
+                else states.Remove(PosKey(pos));
                 return;
             }
 
             // Client: display state only.
             if (packed == null) { clientDisplay.Remove(PosKey(pos)); return; }
             var cs = TurnState.Unpack(packed);
-            if (cs == null) return;
+            if (cs == null) { clientDisplay.Remove(PosKey(pos)); return; }
             int phase = cs.Spoiled ? PhaseSpoiled : cs.Held ? PhaseHeld : cs.ActiveTurn ? PhaseTurning : PhaseNone;
             double nextAt = phase == PhaseNone && cs.NextFire < cs.FirePoints.Length
                 ? cs.SealedAtHours + cs.FirePoints[cs.NextFire] * cs.SealHours

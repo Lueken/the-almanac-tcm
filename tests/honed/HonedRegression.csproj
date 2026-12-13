@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- .txt keeps this test entry point out of TCM's recursive source glob. -->
+    <Compile Include="Program.cs.txt" />
+    <Reference Include="AlmanacTcm" HintPath="../../bin/Debug/Mods/almanactcm/AlmanacTcm.dll" />
+    <Reference Include="AlmanacIlluminated" HintPath="../../lib/AlmanacIlluminated-0.3.2-released.dll" />
+    <Reference Include="VintagestoryAPI" HintPath="$(VINTAGE_STORY)/VintagestoryAPI.dll" />
+    <Reference Include="VSSurvivalMod" HintPath="$(VINTAGE_STORY)/Mods/VSSurvivalMod.dll" />
+    <Reference Include="VSEssentials" HintPath="$(VINTAGE_STORY)/Mods/VSEssentials.dll" />
+    <Reference Include="0Harmony" HintPath="$(VINTAGE_STORY)/Lib/0Harmony.dll" />
+    <Reference Include="protobuf-net" HintPath="$(VINTAGE_STORY)/Lib/protobuf-net.dll" />
+    <Reference Include="Newtonsoft.Json" HintPath="$(VINTAGE_STORY)/Lib/Newtonsoft.Json.dll" />
+    <Reference Include="OverhaullibLegacyCompat" HintPath="$(CoLegacyDll)" />
+  </ItemGroup>
+</Project>

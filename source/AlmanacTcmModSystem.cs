@@ -8,7 +8,7 @@ using Vintagestory.API.Server;
 [assembly: ModInfo("The Almanac: Trades, Callings & Mastery", "almanactcm",
     Authors = new string[] { "Venah" },
     Description = "Identity-first trade progression for the modded world.",
-    Version = "0.6.3")]
+    Version = "0.6.5")]
 
 namespace AlmanacTcm;
 
@@ -253,6 +253,8 @@ public class AlmanacTcmModSystem : ModSystem
 
     public override void StartServerSide(ICoreServerAPI sapi)
     {
+        if (Domains.MetConditionalPatches.SmithingPlusPresent(sapi))
+            sapi.Event.ServerRunPhase(EnumServerRunPhase.RunGame, Domains.MetConditionalPatches.BitRecoveryPatch.ReadConfig);
         // Clear the singleplayer material-gate override before anything can read it. Only a
         // singleplayer world's own savegame may set it (TcmCommands.RestoreGateOverride), so a
         // gate switched off in one world can never carry into the next world or into a server
@@ -676,10 +678,15 @@ public class AlmanacTcmModSystem : ModSystem
         {
             // The tether provider captured this world's server API; left standing it
             // would answer the NEXT world's radius questions from a dead server.
+            Domains.BreTurnSystem.ClearServerState();
             Domains.TemTetherBridge.Unwire();
             ServerInstance = null;
         }
-        if (ReferenceEquals(ClientInstance, this)) ClientInstance = null;
+        if (ReferenceEquals(ClientInstance, this))
+        {
+            Domains.BreTurnSystem.ClearClientState();
+            ClientInstance = null;
+        }
         base.Dispose();
     }
 

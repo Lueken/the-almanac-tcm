@@ -61,10 +61,9 @@ public static class CooOvenGate
     public static bool Blocks(ICoreAPI? api, IPlayer? player)
     {
         if (api == null || player == null) return false;
-        var cfg = (api.Side == EnumAppSide.Server
-            ? AlmanacTcmModSystem.ServerInstance
-            : AlmanacTcmModSystem.ClientInstance)?.GlobalConfig;
-        int gate = cfg?.OvenGateCOOLevel ?? Rank.Journeyman;
+        int gate = api.Side == EnumAppSide.Server
+            ? AlmanacTcmModSystem.ServerInstance?.GlobalConfig?.OvenGateCOOLevel ?? Rank.Journeyman
+            : AlmanacTcmModSystem.ClientInstance?.Client?.OvenGateLevel ?? 0;
         if (gate <= 0) return false;
         if (CooLevelOf(api, player) >= gate) return false;
 

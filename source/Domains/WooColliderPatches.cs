@@ -38,6 +38,8 @@ public static class WooColliderPatches
     // 0.3.43 stamina regression).
     [ThreadStatic] private static IPlayer? collier;
     [ThreadStatic] private static string? collierUid;
+    [ThreadStatic] private static int? collierLevel;
+    [ThreadStatic] private static string? collierName;
     [ThreadStatic] private static int scaledBlocks;
     [ThreadStatic] private static BlockPos? pitPos;
 
@@ -77,6 +79,9 @@ public static class WooColliderPatches
             if (string.IsNullOrEmpty(uid)) return; // pit lit by fire spread, no owner — leave vanilla
 
             collier = __instance.Api.World.PlayerByUid(uid);
+            collierLevel = Core?.Server?.KnownLevel(uid, WooDomain.Code);
+            collierName = collier?.PlayerName ?? (__instance.Api as Vintagestory.API.Server.ICoreServerAPI)
+                ?.PlayerData.GetPlayerDataByUid(uid)?.LastKnownPlayername;
             collierUid = uid;
             pitPos = __instance.Pos?.Copy();
         }
@@ -96,7 +101,7 @@ public static class WooColliderPatches
                 {
                     // Offline collier: a pit burns for hours, and hours is exactly when people
                     // log off. Escrowed to their ledger; banks at next login (LGD-96).
-                    Core?.Ledger?.LogOffline(collierUid, "collier " + collierUid, WooDomain.Code,
+                    Core?.Ledger?.LogOffline(collierUid, collierName ?? collierUid, WooDomain.Code,
                         WooDomain.TechBurning, pitPos.GetHashCode());
                 }
             }
@@ -112,12 +117,12 @@ public static class WooColliderPatches
     /// attribute, falling back to vanilla's uniform[0.5, 1.0]) — a prefix would be overwritten.</summary>
     public static class FirewoodEfficiencyPatch
     {
-        public static void Postfix(BlockPos pos, ref NatFloat efficiency)
+        public static void Postfix(IWorldAccessor world, BlockPos pos, ref NatFloat efficiency)
         {
-            if (collier == null || efficiency == null) return;
+            if (collierUid == null || efficiency == null) return;
             scaledBlocks++;
 
-            int level = WooDomain.LevelOf(collier);
+            if (collierLevel is not int level) return;
             float min = efficiency.avg - efficiency.var;
             float max = efficiency.avg + efficiency.var;
 
@@ -137,15 +142,15 @@ public static class WooColliderPatches
             // We over-record on purpose: columns that run out of charcoal become air instead of a
             // pile, and those entries simply never resolve (the mark read validates the block is a
             // live BlockCharcoalPile) and get pruned at save. Cheaper than predicting the split.
-            if (pos != null && IsGrandmaster(level))
+            if (pos != null && collierName != null && IsGrandmaster(level))
             {
-                WooColliersMark.Remember(pos, collier.PlayerName);
+                WooColliersMark.Remember(pos, collierName);
             }
 
             if (scaledBlocks == 1)
             {
-                TcmLog.Cat(collier.Entity?.Api, TcmLog.Hooks,
-                    $"WOO pit: {collier.PlayerName} WOO={level} -> efficiency [{newMin:0.##}, {newMax:0.##}]");
+                TcmLog.Cat(world.Api, TcmLog.Hooks,
+                    $"WOO pit: {collierName} WOO={level} -> efficiency [{newMin:0.##}, {newMax:0.##}]");
             }
         }
     }

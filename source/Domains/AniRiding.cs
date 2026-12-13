@@ -28,6 +28,8 @@ public static class AniRiding
     private static AlmanacTcmModSystem? Core => AlmanacTcmModSystem.ServerInstance;
     private static ICoreServerAPI? sapi;
 
+    private static Vintagestory.API.Datastructures.TagSetFast vehicleTags;
+
     private const int TickMs = 1000;
 
     /// <summary>A step no ride could take in one sample (vanilla gallop is ~9 blocks/s):
@@ -44,6 +46,7 @@ public static class AniRiding
     public static void RegisterServer(ICoreServerAPI api)
     {
         sapi = api;
+        api.EntityTagRegistry.TryCreateTagSet(out vehicleTags, "vehicle", "inanimate");
         api.Event.RegisterGameTickListener(OnTick, TickMs);
         api.Event.PlayerDisconnect += p => { if (p?.PlayerUID != null) riders.Remove(p.PlayerUID); };
     }
@@ -61,6 +64,7 @@ public static class AniRiding
             var mount = seat?.Entity;
             bool riding = seat?.CanControl == true
                 && mount != null && mount != entity
+                && !mount.Properties.Tags.Overlaps(vehicleTags)
                 && mount.GetBehavior<EntityBehaviorRideable>() != null;
             if (!riding)
             {

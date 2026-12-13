@@ -113,6 +113,12 @@ public static class MinPatches
             // Pristine-rock replace-and-rebury remains technically farmable and is accepted:
             // strictly worse than mining fresh rock (7 placed per re-mine, same tiny credit,
             // day-curve capped). Do not re-litigate per report.
+            // VS 1.22.7 meteorite-iron drops fragments and inherits the base break hook.
+            if (__instance is BlockMeteorite)
+            {
+                MiningOrePatch.LogOrePractice(world, pos, byPlayer);
+                return;
+            }
             if (!__instance.Code.Path.StartsWith("rock-")) return;
 
             Core?.Ledger?.Log(byPlayer, MinDomain.Code, MinDomain.TechMining,
@@ -146,6 +152,11 @@ public static class MinPatches
                 return;
             }
 
+            LogOrePractice(world, pos, byPlayer);
+        }
+
+        internal static void LogOrePractice(IWorldAccessor world, BlockPos pos, IPlayer byPlayer)
+        {
             double depth = DepthProxy(world, pos);
             double mult = 1.0 + depth * Knob(MinDomain.MiningDepthCoeff, 0.5);
             Core?.Ledger?.Log(byPlayer, MinDomain.Code, MinDomain.TechMining, pos.GetHashCode(), mult);

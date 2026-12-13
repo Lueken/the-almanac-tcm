@@ -62,6 +62,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Remove="tests/**" />
     <None Include="modinfo.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="assets\**" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>

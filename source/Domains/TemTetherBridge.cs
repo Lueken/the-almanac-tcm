@@ -85,7 +85,7 @@ public static class TemTetherBridge
             }
 
             var radiusForLevel = (Func<int, int>)radiusFor.CreateDelegate(typeof(Func<int, int>));
-            installed = uid => radiusForLevel(TemDomain.LevelOf(sapi.World.PlayerByUid(uid)));
+            installed = uid => radiusForLevel(AlmanacTcmModSystem.ServerInstance?.Server?.KnownLevel(uid, TemDomain.Code) ?? 0);
             providerField = field;
             field.SetValue(null, installed);
 

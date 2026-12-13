@@ -74,7 +74,7 @@ public static class CooPatches
         // slots and credits each finished bake taken (dough/partbaked back out = nothing,
         // charred = the logged refusal).
         HookPairDeclared(api, harmony, "Vintagestory.GameContent.BlockEntityOven", "OnInteract",
-            nameof(OvenTakePrefix), nameof(OvenTakePostfix), "COO oven baking (credit at pickup)");
+            nameof(OvenTakePrefix), nameof(OvenTakePostfix), "COO oven baking (credit at pickup)", Priority.First);
 
         // --- the completion sinks ---------------------------------------------------------
         HookPair(api, harmony, "Vintagestory.GameContent.BlockCookingContainer", "DoSmelt",
@@ -104,7 +104,7 @@ public static class CooPatches
         // Pie assembly: credited at the CRUST, which is the one interact that finishes a pie.
         // The base and the four fillings each grant nothing on purpose (see PieCrustPostfix).
         HookPairDeclared(api, harmony, "Vintagestory.GameContent.BlockEntityPie", "OnInteract",
-            nameof(PieCrustPrefix), nameof(PieCrustPostfix), "COO pie assembly");
+            nameof(PieCrustPrefix), nameof(PieCrustPostfix), "COO pie assembly", Priority.First);
 
         // --- the seafarer stations (all seams verified against seafarer 0.5.15, 2026-07-21) ---
         if (api.ModLoader.IsModEnabled("seafarer"))
@@ -163,7 +163,7 @@ public static class CooPatches
         if (api.ModLoader.IsModEnabled("stonebakeoven"))
         {
             HookPairDeclared(api, harmony, "StoneBakeOven.BlockEntityOvenBakingTop", "OnInteract",
-                nameof(OvenTakePrefix), nameof(OvenTakePostfix), "COO stone-oven baking (stamp + credit at pickup)");
+                nameof(OvenTakePrefix), nameof(OvenTakePostfix), "COO stone-oven baking (stamp + credit at pickup)", Priority.First);
             // The cooking top is a stove whose InventoryCookingTop : InventorySmelting, so the
             // meal-pot and saucepan seams already resolve its POSITION; what nobody ever wrote was
             // a cook OF RECORD for that position (the firebox stamp lands on the controller's pos,
@@ -273,6 +273,11 @@ public static class CooPatches
     /// postfix stop guessing the stage from substrings in the code path — see StageOf.</summary>
     public static void OvenTakePrefix(BlockEntity __instance, IPlayer byPlayer, out OvenSlotSnapshot[] __state)
     {
+        if (__instance?.Api?.Side != EnumAppSide.Server || byPlayer == null)
+        {
+            __state = Array.Empty<OvenSlotSnapshot>();
+            return;
+        }
         var inv = (__instance as BlockEntityContainer)?.Inventory;
         __state = new OvenSlotSnapshot[inv?.Count ?? 0];
         IWorldAccessor? snapWorld = __instance?.Api?.World;
@@ -285,7 +290,7 @@ public static class CooPatches
                 IsLargeBake(stack?.Collectible),
                 // Read BEFORE the stamping pass below, which is the whole point: this has to say
                 // what the stack carried on the way IN, not what this interact signed onto it.
-                stack?.Attributes?.HasAttribute(CooBonusPatches.CookTierAttr) == true);
+                stack?.Attributes?.HasAttribute(CooBonusPatches.CookTierAttr) == true, stack);
         }
 
         // Stamp the finished loaves HERE, before the interaction can carry one off. The postfix
@@ -314,12 +319,6 @@ public static class CooPatches
         // whatever is loaded next. XP keeps crediting the taker under the 2026-07-21 ruling; a
         // mark is provenance, which is a different question.
         IPlayer? baker = CookAt(__instance.Api.World, __instance.Pos) ?? byPlayer;
-
-        string key = PosKey(__instance.Pos);
-        bool changed = !lastCook.TryGetValue(key, out string? prev) || prev != byPlayer.PlayerUID;
-        lastCook[key] = byPlayer.PlayerUID;
-        if (changed)
-            TcmLog.Cat(__instance.Api, "coo", $"oven cook stamp: {__instance.Pos} -> {byPlayer.PlayerName}");
 
         int cx = (int)CooDomain.Knob(CooDomain.CxBaking, 1);
         for (int i = 0; i < __state.Length && i < inv.Count; i++)
@@ -385,8 +384,7 @@ public static class CooPatches
         // other patches on BlockEntityOven.OnInteract (the trace read OnInteract_Patch3), loading
         // firewood took that path, and this method threw on __state.Length inside the server's
         // interact handler, which disconnected the player. Reported against 0.5.17 with ACA
-        // 2.0.0-dev.28 and EF 2.0.0-dev.16. The original did not run either, so there is
-        // nothing to credit.
+        // 2.0.0-dev.28 and EF 2.0.0-dev.16. Without a before-state we cannot verify a pickup.
         if (__state == null || byPlayer == null || __instance?.Api?.Side != EnumAppSide.Server) return;
         var inv = (__instance as BlockEntityContainer)?.Inventory;
         if (inv == null) return;
@@ -394,7 +392,23 @@ public static class CooPatches
         for (int i = 0; i < __state.Length && i < inv.Count; i++)
         {
             string? before = __state[i].Path;
-            if (before == null || inv[i]?.Itemstack?.Collectible?.Code?.Path == before) continue; // nothing left this slot
+            var remaining = inv[i]?.Itemstack;
+            if (remaining != null && (before == null || remaining.StackSize > __state[i].Count))
+                lastCook[PosKey(__instance.Pos)] = byPlayer.PlayerUID;
+            if (before == null) continue;
+            // Pickup copies the signature into the player's stack. Undo our provisional
+            // signature on loaves still in the oven so each can earn its own first pickup.
+            if (remaining != null && ReferenceEquals(remaining, __state[i].Stack)
+                && !__state[i].AlreadySigned && __state[i].Stage == OvenStage.Finished
+                && remaining.Attributes.HasAttribute(CooBonusPatches.CookTierAttr))
+            {
+                remaining.Attributes.RemoveAttribute(CooBonusPatches.CookTierAttr);
+                remaining.Attributes.RemoveAttribute(CooBonusPatches.CookByAttr);
+                remaining.Attributes.RemoveAttribute(CooBonusPatches.CookByNameAttr);
+                remaining.Attributes.RemoveAttribute(CooBonusPatches.CookCxAttr);
+                inv[i].MarkDirty();
+            }
+            if (remaining?.Collectible?.Code?.Path == before && remaining.StackSize >= __state[i].Count) continue;
 
             switch (__state[i].Stage)
             {
@@ -464,12 +478,17 @@ public static class CooPatches
         /// earlier pickup has already been paid for it (LGD-107).</summary>
         public readonly bool AlreadySigned;
 
-        public OvenSlotSnapshot(string? path, OvenStage stage, bool large, bool alreadySigned = false)
+        public readonly ItemStack? Stack;
+        public readonly int Count;
+
+        public OvenSlotSnapshot(string? path, OvenStage stage, bool large, bool alreadySigned = false, ItemStack? stack = null)
         {
             Path = path;
             Stage = stage;
             Large = large;
             AlreadySigned = alreadySigned;
+            Stack = stack;
+            Count = stack?.StackSize ?? 0;
         }
     }
 
@@ -1066,9 +1085,14 @@ public static class CooPatches
         if (world?.Side != EnumAppSide.Server || __state == null || __state.Length == 0) return;
         ItemStack? made = outputSlot?.Itemstack;
         if (made?.Collectible == null) return;
-        if (made.Collectible is Vintagestory.GameContent.BlockLiquidContainerBase) return; // the pan came through: liquid branch
-        if (Engine.FoodProvenance.IsLiquidPortion(made)) return;
-        if (made.Attributes.HasAttribute(CooBonusPatches.CookTierAttr)) return; // already signed
+        // ACA consumes the ingredients on success. A stale output beside untouched
+        // ingredients is insufficient evidence that a new batch finished.
+        var slots = cookingSlotsProvider?.Slots;
+        if (slots == null || slots.Length != __state.Length) return;
+        bool consumed = false;
+        for (int i = 0; i < slots.Length; i++)
+            if (__state[i] != null && (slots[i]?.StackSize ?? 0) < __state[i]!.StackSize) consumed = true;
+        if (!consumed) return;
 
         BlockPos? pos = (cookingSlotsProvider as BlockEntity)?.Pos ?? (cookingSlotsProvider as InventorySmelting)?.pos;
         IPlayer? cook = CookAt(world, pos);
@@ -1086,6 +1110,10 @@ public static class CooPatches
                 HashCode.Combine("simmer", pos.X, pos.Z, made.Collectible.Id,
                     world.ElapsedMilliseconds / 20000));
         }
+
+        if (made.Collectible is Vintagestory.GameContent.BlockLiquidContainerBase) return; // the pan came through: liquid branch
+        if (Engine.FoodProvenance.IsLiquidPortion(made)) return;
+        if (made.Attributes.HasAttribute(CooBonusPatches.CookTierAttr)) return; // already signed
 
         // IsCooksDish: the shared finished-dish predicate (see FoodProvenance for the family
         // of null-nutrition meal carriers it exists to cover).

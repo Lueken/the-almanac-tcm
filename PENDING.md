@@ -1,4 +1,15 @@
-﻿# PENDING: almanactcm 0.6.3 (unreleased)
+# Release status
+
+## 0.6.5 feedback fixes — shipped 2026-11-23
+
+Published on [ModDB](https://mods.vintagestory.at/almanactcm). On 2026-11-24 the public
+download matched the tested release ZIP by SHA-256. See the [0.6.5 patch notes](PATCHNOTES.md).
+Version 0.6.4
+remains reserved for the separate quench-roll branch. Upgrade both server and clients.
+The isolated 1.22.7 server accepted ordinary and Honed attacks and applied damage to
+spawned mobs. A connected-client check using the reporter's gear remains open.
+
+## Historical 0.6.3 staging notes
 
 **0.6.3 has staged work: see `## Staged in 0.6.3` below.** This heading is the next accumulating
 version. Append here.

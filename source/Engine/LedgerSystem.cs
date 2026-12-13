@@ -372,7 +372,7 @@ public class LedgerSystem
             TcmLog.Cat(sapi, TcmLog.Ledger,
                 $"{player.PlayerName} {domainCode}/{technique} +{raw:0.##} -> x={accs[technique]:0.##}");
 
-            QueueFeedback(player, domain, technique, raw);
+            QueueFeedback(player, domain, technique, raw, accs);
 
             MaybeSyncPending(player, domainSet!, ledger);
         }
@@ -398,7 +398,8 @@ public class LedgerSystem
         public string Uid = "";
         public string DomainCode = "";
         public string Technique = "";
-        public double Raw;
+        public double Earned;
+        public double Settling;
         public long LastSentMs;
         public bool Pending;
         /// <summary>Boundary index at which this technique's settled-for-today line was sent,
@@ -448,12 +449,36 @@ public class LedgerSystem
         return true;
     }
 
-    private void QueueFeedback(IPlayer player, Domain domain, string technique, double raw)
+    private void QueueFeedback(IPlayer player, Domain domain, string technique, double raw, IReadOnlyDictionary<string, double> accs)
     {
         if (!config.PracticeGainMessages && !config.PracticeGainToasts) return;
 
         FeedbackEntry entry = FeedbackFor(player, domain.Code, technique);
-        entry.Raw += raw;
+        // Price this act before another technique consumes the remaining domain
+        // allowance. A delayed toast sums those already-priced acts.
+        if (!DomainConfigs.TryGetValue(domain.Code, out var dc)) return;
+        double limit = dc.Smax * SmaxScaleProvider(player, domain);
+        var state = leveling.GetDomainSet(player)?[domain.Id];
+        if (state == null) return;
+        bool depth = state.Level >= Rank.Journeyman;
+        string? dominant = depth
+            ? LedgerFor(player).DominantTechnique(domain.Code, CurrentBoundary(), config.DominantWindowDays)
+            : null;
+        effective.TryGetValue(domain.Code, out var techniques);
+        double Banked(string verb, double amount)
+        {
+            var (k, floor) = techniques != null && techniques.TryGetValue(verb, out var settings)
+                ? (settings.k, settings.floor) : (50.0, 0.0);
+            return SaturationMath.TechniqueBanked(amount, k, limit, dc.M, depth,
+                verb == dominant, config.DepthOffTechniqueWeight, floor);
+        }
+        double others = 0;
+        foreach (var (other, value) in accs)
+            if (other != technique) others += Banked(other, value);
+        double before = Banked(technique, accs[technique] - raw);
+        double after = Banked(technique, accs[technique]);
+        entry.Settling = Math.Min(limit, others + after);
+        entry.Earned += Math.Max(0, entry.Settling - Math.Min(limit, others + before));
 
         if (sapi.World.ElapsedMilliseconds - entry.LastSentMs < FeedbackWindowMs)
         {
@@ -465,36 +490,22 @@ public class LedgerSystem
 
     private void SendFeedback(IPlayer player, Domain domain, FeedbackEntry entry)
     {
-        double raw = entry.Raw;
-        entry.Raw = 0;
+        double earned = entry.Earned;
+        double settlingToday = entry.Settling;
+        entry.Earned = 0;
         entry.Pending = false;
         entry.LastSentMs = sapi.World.ElapsedMilliseconds;
-        if (raw <= 0) return;
-
-        double x = 0;
-        if (ledgers.TryGetValue(entry.Uid, out PracticeLedger? ledger)
-            && ledger.Accumulators.TryGetValue(domain.Code, out var accs)
-            && accs.TryGetValue(entry.Technique, out double acc)) x = acc;
-
-        // Show what the act EARNS, never the raw practice behind it (RULED 2026-07-29).
-        // Raw is an engine value: 10 raw on the day's first smithing banks 6.7 and the sixth
-        // piece banks 1.5, so a toast reading "+10" six times running actively misinforms, and
-        // it disagreed with the Callings tab's "at rest" figure, which is the settled number.
-        // Both surfaces now speak the settled unit, and raw and K stay server-side where the
-        // hidden-values rule wants them. Falling numbers also teach the curve without a word.
-        double earned = EarnedDelta(player, domain, entry.Technique, raw, x);
-        double settlingToday = BankedSoFar(player, domain, entry.Technique, x);
 
         // Under a tail floor the curve genuinely reaches its cap, and past it every act pays
         // exactly zero. Pure MM never gets there, so zero earned with a floor configured IS
         // the wall: say the day is settled, once, instead of toasting +0 forever (LGD-80).
-        if (earned <= 0 && FloorOf(domain.Code, entry.Technique) > 0)
+        if (earned <= 0)
         {
             long settledBoundary = CurrentBoundary();
             if (entry.SettledBoundary != settledBoundary)
             {
                 entry.SettledBoundary = settledBoundary;
-                SendInfoLine(player, "almanactcm:technique-settled",
+                if (config.PracticeGainMessages) SendInfoLine(player, "almanactcm:technique-settled",
                     domain.DisplayName, entry.Technique);
             }
             return;
@@ -513,43 +524,6 @@ public class LedgerSystem
         }
     }
 
-    /// <summary>What this technique's accumulator is worth right now, under the same saturation
-    /// the 3am consolidation will apply. Phase-aware, so it stays correct when a player crosses
-    /// Journeyman entry and the dominant-technique weighting takes over.</summary>
-    private double BankedSoFar(IPlayer player, Domain domain, string technique, double x)
-    {
-        if (x <= 0 || !DomainConfigs.TryGetValue(domain.Code, out DomainConfig? dc)) return 0;
-        PlayerDomain? playerDomain = leveling.GetDomainSet(player)?[domain.Id];
-        if (playerDomain == null) return 0;
-
-        bool depthPhase = playerDomain.Level >= Rank.Journeyman;
-        string? dominant = depthPhase
-            ? LedgerFor(player).DominantTechnique(domain.Code, CurrentBoundary(), config.DominantWindowDays)
-            : null;
-        (double k, double floor) = effective.TryGetValue(domain.Code, out var techs)
-                   && techs.TryGetValue(technique, out var e) ? (e.k, e.floor) : (50.0, 0.0);
-        double smax = dc.Smax * SmaxScaleProvider(player, domain);
-
-        return SaturationMath.TechniqueBanked(x, k, smax, dc.M,
-            depthPhase, technique == dominant, config.DepthOffTechniqueWeight, floor);
-    }
-
-    /// <summary>The configured tail floor for a technique (Bonus knob "{technique}FloorPerRaw"),
-    /// 0 when absent — and 0 means pure Michaelis-Menten, no wall.</summary>
-    private double FloorOf(string domainCode, string technique)
-        => effective.TryGetValue(domainCode, out var techs)
-           && techs.TryGetValue(technique, out var e) ? e.floor : 0;
-
-    /// <summary>The marginal value of the practice just logged: what the accumulator is worth
-    /// now, less what it was worth before. This is the honest "you earned this much" figure,
-    /// and it shrinks with repetition exactly as the curve intends.</summary>
-    private double EarnedDelta(IPlayer player, Domain domain, string technique, double raw, double x)
-    {
-        double after = BankedSoFar(player, domain, technique, x);
-        double before = BankedSoFar(player, domain, technique, System.Math.Max(0, x - raw));
-        return System.Math.Max(0, after - before);
-    }
-
     /// <summary>Flushes accumulated feedback once the window has passed, so the tail of a burst
     /// is still shown instead of being silently dropped.</summary>
     private void OnFeedbackTick(float dt)
@@ -566,7 +540,7 @@ public class LedgerSystem
             if (player == null || domain == null)
             {
                 entry.Pending = false;
-                entry.Raw = 0;
+                entry.Earned = 0;
                 continue;
             }
             SendFeedback(player, domain, entry);

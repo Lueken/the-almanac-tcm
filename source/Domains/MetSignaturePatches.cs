@@ -2,7 +2,6 @@ using System.Reflection;
 using AlmanacTcm.Leveling;
 using HarmonyLib;
 using Vintagestory.API.Common;
-using Vintagestory.API.Common.Entities;
 using Vintagestory.GameContent;
 
 namespace AlmanacTcm.Domains;
@@ -268,65 +267,53 @@ public static class MetSignaturePatches
 
     // -------------------------------------------- Part 2: Honed — Combat Overhaul path
 
-    // Reflection handles for CO's readonly DamageData struct (CombatOverhaul.MeleeSystems).
-    // TCM never references the CO assembly at build time, so the whole CO integration is
-    // reflection-only — CO stays a runtime-optional dependency and the build stays lean.
-    private static ConstructorInfo? _ddCtor;
-    private static FieldInfo? _ddType, _ddTier, _ddAp;
-
-    /// <summary>Honed via Combat Overhaul's native armor-piercing. CO resolves each melee
-    /// hit's DamageData in MeleeDamageType.ResolveDamageTypeData(attacker, mainHand, …); its
-    /// ArmorPiercingTier is what the DirectionalTypedDamageSource exposes through IArmorPiercing
-    /// and what armor mitigation reads. A postfix there rebuilds the readonly struct with +1
-    /// AP when the attacker's in-hand weapon is Honed — native, thrown/mounted-safe, and it
-    /// affects the real ReceiveDamage path (the source carries no Weapon ref, so the hand slot
-    /// is the only place the weapon identity is in scope). Returns false → vanilla fallback.</summary>
+    // COMPAT, 2026-11-23, Codex. Baseline: CO adds ArmorPiercingBonus to the outgoing
+    // packet AND the server's allowed maximum. The old ResolveDamageTypeData postfix
+    // changed only the packet and caused armor-piercing-too-high rejection of whole hits.
+    // Pin: CO Fork 0.18.9 / Overhaul Lib Legacy Compatibility 1.2.15 (also inspected 1.2.5).
+    // Compose at FromItemStack instead; never persist into CO's armorPiercingBonus attribute
+    // (owned by tinkering/riposte), and never relax the server's packet validation.
     private static bool TryPatchHonedCombatOverhaul(ICoreAPI api, Harmony harmony)
     {
-        var mdt = AccessTools.TypeByName("CombatOverhaul.MeleeSystems.MeleeDamageType");
-        // DamageData/DirectionalTypedDamageSource live in DamageSystems, not MeleeSystems
-        // (confirmed by the live-assembly scan; the decompile grouped them misleadingly).
-        var dd = AccessTools.TypeByName("CombatOverhaul.DamageSystems.DamageData");
-        if (mdt == null || dd == null)
+        var stats = AccessTools.TypeByName("CombatOverhaul.Implementations.ItemStackMeleeWeaponStats");
+        var fromStack = stats == null ? null : AccessTools.Method(stats, "FromItemStack", new[] { typeof(ItemStack) });
+        var ap = stats == null ? null : AccessTools.Field(stats, "ArmorPiercingBonus");
+        if (stats == null || !stats.IsValueType || fromStack == null || !fromStack.IsStatic
+            || fromStack.ReturnType != stats || ap == null || ap.IsStatic || ap.FieldType != typeof(int))
         {
-            TcmLog.Warn(api, $"Honed CO: type lookup MeleeDamageType={mdt != null} DamageData={dd != null}; scanning loaded assemblies for the real names...");
-            foreach (var asm in System.AppDomain.CurrentDomain.GetAssemblies())
-            {
-                System.Type[] types;
-                try { types = asm.GetTypes(); }
-                catch { continue; }
-                foreach (var t in types)
-                    if (t.Name is "DamageData" or "MeleeDamageType" or "DirectionalTypedDamageSource")
-                        TcmLog.Warn(api, $"Honed CO: candidate {t.FullName} in {asm.GetName().Name}");
-            }
+            TcmLog.Warn(api, "Honed CO: shared melee stats seam unavailable; vanilla tier fallback active");
             return false;
         }
-
-        var resolve = AccessTools.Method(mdt, "ResolveDamageTypeData");
-        _ddCtor = AccessTools.Constructor(dd, new[] { typeof(EnumDamageType), typeof(int), typeof(int) });
-        _ddType = AccessTools.Field(dd, "DamageType");
-        _ddTier = AccessTools.Field(dd, "Tier");
-        _ddAp = AccessTools.Field(dd, "ArmorPiercingTier");
-        if (resolve == null || _ddCtor == null || _ddType == null || _ddTier == null || _ddAp == null)
-        {
-            TcmLog.Warn(api, $"Honed CO: member lookup resolve={resolve != null} ctor={_ddCtor != null} type={_ddType != null} tier={_ddTier != null} ap={_ddAp != null}");
-            return false;
-        }
-
-        InstallCoWeaponClassifier(api);
 
         try
         {
-            harmony.Patch(resolve, postfix: new HarmonyMethod(
-                AccessTools.Method(typeof(HonedCombatOverhaulPatch), nameof(HonedCombatOverhaulPatch.Postfix))));
+            // Verify that this runtime permits updating the readonly instance field on a
+            // boxed COPY. No constructor/field-order assumptions, and new CO fields survive.
+            object probe = System.Activator.CreateInstance(stats)!;
+            ap.SetValue(probe, 1);
+            if ((int)ap.GetValue(probe)! != 1)
+                throw new System.InvalidOperationException("ArmorPiercingBonus copy write was not retained");
+            var postfix = AccessTools.Method(typeof(HonedCombatOverhaulPatch), nameof(HonedCombatOverhaulPatch.Postfix))
+                .MakeGenericMethod(stats);
+            harmony.Patch(fromStack, postfix: new HarmonyMethod(postfix));
         }
         catch (System.Exception e)
         {
-            TcmLog.Warn(api, $"Honed CO patch failed to bind ({e.Message}); vanilla tier fallback active");
+            TcmLog.Warn(api, $"Honed CO shared-stats patch failed to bind ({e.Message}); vanilla tier fallback active");
             return false;
         }
+        InstallCoWeaponClassifier(api);
         return true;
     }
+
+    // The server owns the knob. A remote client uses the join-time mirror; before that
+    // packet arrives it adds nothing, so it cannot send an over-limit speculative bonus.
+    internal static int HonedBonus => AlmanacTcmModSystem.ServerInstance != null
+        ? NormalizeHonedBonus(Knob(MetDomain.HonedArmorPierce, 1))
+        : AlmanacTcmModSystem.ClientInstance?.Client?.HonedArmorPierce ?? 0;
+
+    internal static int NormalizeHonedBonus(double value) => double.IsFinite(value)
+        ? (int)System.Math.Clamp(value, 0, int.MaxValue) : 0;
 
     /// <summary>Teach the signature classifier CO's own "is a melee weapon" test, so CO
     /// weapons that carry no vanilla EnumTool still get Honed at creation. CO marks melee
@@ -349,22 +336,23 @@ public static class MetSignaturePatches
 
     public static class HonedCombatOverhaulPatch
     {
-        public static void Postfix(Entity attacker, bool mainHand, ref object __result)
+        private static class ResultField<T> where T : struct
         {
-            if (__result == null || _ddCtor == null) return;
-            ItemSlot? slot = mainHand
-                ? (attacker as EntityAgent)?.RightHandItemSlot
-                : (attacker as EntityAgent)?.LeftHandItemSlot;
-            if (!MetSignature.IsHoned(slot?.Itemstack)) return;
+            internal static readonly FieldInfo ArmorPiercing = AccessTools.Field(typeof(T), "ArmorPiercingBonus");
+        }
 
-            int bonus = (int)Knob(MetDomain.HonedArmorPierce, 1);
+        // Closed over CO's actual result type at registration: Harmony receives ref T,
+        // never ref object pointing at an unboxed struct. CO remains an optional dependency.
+        public static void Postfix<T>(ItemStack stack, ref T __result) where T : struct
+        {
+            if (!MetSignature.IsHoned(stack)) return;
+            int bonus = HonedBonus;
             if (bonus <= 0) return;
-
-            // Rebuild the readonly DamageData with +bonus armor-piercing (struct is immutable).
-            object dmgType = _ddType!.GetValue(__result)!;
-            int tier = (int)_ddTier!.GetValue(__result)!;
-            int ap = (int)_ddAp!.GetValue(__result)!;
-            __result = _ddCtor.Invoke(new object[] { dmgType, tier, ap + bonus });
+            object copy = __result;
+            var field = ResultField<T>.ArmorPiercing;
+            int existing = (int)field.GetValue(copy)!;
+            field.SetValue(copy, (int)System.Math.Min(int.MaxValue, (long)existing + bonus));
+            __result = (T)copy;
         }
     }
 }

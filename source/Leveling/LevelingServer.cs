@@ -237,7 +237,12 @@ public class LevelingServer
             g?.FamFamilyVersedSum ?? 16,
             g?.FamSpread ?? 0.5,
             g?.FamKinCeiling ?? 7,
-            g?.GmDomainCap ?? 2), byPlayer);
+            g?.GmDomainCap ?? 2)
+        {
+            ovenGateLevel = g?.OvenGateCOOLevel ?? 9,
+            honedArmorPierce = Domains.MetSignaturePatches.NormalizeHonedBonus(
+                Domains.MetSignaturePatches.Knob(Domains.MetDomain.HonedArmorPierce, 1))
+        }, byPlayer);
 
         foreach (PlayerDomain playerDomain in domainSet.PlayerDomains)
         {
@@ -282,6 +287,15 @@ public class LevelingServer
             OfflineDomainSets[byPlayer.PlayerUID] = new SavedPlayerDomainSet(domainSet);
         }
         DomainSets.Remove(byPlayer);
+    }
+
+    internal int? KnownLevel(string uid, string domain)
+    {
+        var player = sapi.World.PlayerByUid(uid);
+        var live = player == null ? null : GetDomainSet(player)?.FindDomain(domain);
+        if (live != null) return live.Level;
+        if (!OfflineDomainSets.TryGetValue(uid, out var saved)) return null;
+        return saved.Domains.TryGetValue(domain, out var entry) ? entry.Level : 0;
     }
 
     public PlayerDomainSet? GetDomainSet(IPlayer player)

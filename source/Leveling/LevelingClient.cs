@@ -115,10 +115,17 @@ public class LevelingClient
         PracticeGain?.Invoke(packet.domainCode, packet.technique ?? "", packet.raw);
     }
 
+    /// <summary>Server's Honed bonus; zero until join config arrives. Per-session, not static.</summary>
+    public int HonedArmorPierce { get; private set; }
+
+    public int OvenGateLevel { get; private set; }
+
     private void OnClientConfigPacket(ClientConfigPacket packet)
     {
         var core = AlmanacTcmModSystem.ClientInstance;
         if (core == null) return;
+        OvenGateLevel = packet.ovenGateLevel;
+        HonedArmorPierce = System.Math.Max(0, packet.honedArmorPierce);
         core.AlloyLedgerGated = packet.alloyLedgerGated;
         core.GrowerEyeFar = packet.growerEyeFar;
         core.FamAcquainted = packet.famAcquainted;

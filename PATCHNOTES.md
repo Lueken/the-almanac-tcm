@@ -4,6 +4,17 @@ The Almanac: Trades, Callings & Mastery.
 
 ---
 
+## 0.6.5
+
+- Grandmaster Honed weapons now use the same armor-piercing bonus on the client and server with Combat Overhaul Fork. Existing weapons pick up the fix when both sides update.
+- Finished loaves and pies can earn cooking practice with A Culinary Artillery installed. Taking one loaf leaves the other loaves eligible. Liquid-output saucepan recipes, including broth, can also earn practice. The stone oven warning follows the server's configured rank.
+- Brewing vessels clear previous batch warnings on replacement and resealing. Tanning in two different barrels can earn practice for both batches.
+- The smith's quench modifier now reaches the game's actual shatter roll. Tools keep their stored base risk across quenches. Previously marked vanilla metal chains lose their TCM smith marks when handled so they can stack and craft again.
+- Smithing+ and Smithing++ keep the smith's full rank bonus on splits. If the piece later shatters, its refund is limited to the metal still invested. For example, if two ingots cost 40 bits and splitting paid 14, the shatter can return at most 26. Wear can reduce the refund further. Finished items made before this update keep their previous salvage behavior.
+- Mining meteoric iron with a pick counts toward Mining. Pushing a Cartwright's Caravan cart no longer trains Animal Handling.
+- Fruit-tree grafts, berry cuttings and charcoal pits can credit the responsible player while they are offline. Charcoal yield uses the collier's saved rank. Beehive kiln firing preserves the potter's mark and credits the player who lit the fuel.
+- The temporal stability ring can read the player's saved rank at login. Daily practice messages show the amount earned within the domain cap.
+
 ## 0.6.3
 
 ### The rank ladder stopped disappearing from the Callings page

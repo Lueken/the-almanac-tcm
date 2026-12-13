@@ -265,10 +265,41 @@ public static class MetPatches
     {
         var coll = stack?.Collectible;
         if (coll == null) return false;
+        // Vanilla metal chain is bulk material for chain armour. A damageable
+        // recipe output alone would classify each link as a signed tool part.
+        if (BulkChain(coll)) return false;
         if (IsDamageable(stack)) return true;
         if (api == null) return false;
         toolPartIds ??= BuildToolPartIds(api);
         return toolPartIds.Contains((coll.ItemClass, coll.Id));
+    }
+
+    private static bool BulkChain(CollectibleObject? coll) => coll?.Code?.Domain == "game"
+        && coll.Code.Path.StartsWith("metalchain-", StringComparison.Ordinal);
+
+    [HarmonyPatch(typeof(CollectibleObject), nameof(CollectibleObject.OnModifiedInInventorySlot))]
+    public static class LegacyChainMarkPatch
+    {
+        public static void Postfix(CollectibleObject __instance, ItemSlot slot, ItemStack? extractedStack)
+        {
+            if (!BulkChain(__instance)) return;
+            Clear(slot.Itemstack);
+            Clear(extractedStack);
+        }
+
+        private static void Clear(ItemStack? stack)
+        {
+            if (!BulkChain(stack?.Collectible) || stack == null || !stack.Attributes.HasAttribute(MakerAttr)) return;
+            var attrs = stack.Attributes;
+            int level = MarkLevel(stack);
+            if (level >= 0 && attrs.GetFloat(SmithingQualityAttr) == (float)QualityFactor(level))
+                attrs.RemoveAttribute(SmithingQualityAttr);
+            attrs.RemoveAttribute(MakerAttr);
+            attrs.RemoveAttribute(MakerNameAttr);
+            attrs.RemoveAttribute(MakerLevelAttr);
+            attrs.RemoveAttribute(LegacyMakerTierAttr);
+            MetSignature.Strip(stack);
+        }
     }
 
     /// <summary>Walk every grid recipe once; for each whose output is damageable, remember what it
@@ -952,7 +983,7 @@ public static class MetPatches
         if (smithUid != null)
         {
             IPlayer? smith = world.PlayerByUid(smithUid);
-            if (smith != null) return smith;
+            if (smith?.Entity?.Pos?.DistanceTo(pos) <= QuenchProximityRange) return smith;
         }
 
         // 3. Unsigned work, or a smith who has logged off. Nearest player, short leash.
@@ -966,6 +997,21 @@ public static class MetPatches
     [HarmonyPatch(typeof(CollectibleBehaviorQuenchable), "IsGettingCooled")]
     public static class QuenchContextPatch
     {
+        // VS 1.22.7, Codex 2026-11-23. Adjust the chance at the roll site so JIT
+        // inlining cannot bypass the multiplier. Vanilla owns the RNG and willbreak latch.
+        public static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
+        {
+            var body = new List<CodeInstruction>(instructions);
+            var getter = AccessTools.Method(typeof(CollectibleBehaviorQuenchable), nameof(CollectibleBehaviorQuenchable.GetShatterChance));
+            var scale = AccessTools.Method(typeof(ShatterChancePatch), nameof(ShatterChancePatch.ScaleForRoll));
+            int call = getter == null ? -1 : body.FindIndex(i => i.Calls(getter));
+            if (call >= 0 && scale != null && body.FindIndex(call + 1, i => i.Calls(getter)) < 0)
+                body.Insert(call + 1, new CodeInstruction(System.Reflection.Emit.OpCodes.Call, scale));
+            else
+                Console.Error.WriteLine("[almanactcm:met] Unrecognized quench roll; keeping original odds.");
+            return body;
+        }
+
         public static void Prefix(IWorldAccessor world, ItemSlot slot, Vec3d pos)
         {
             if (world.Side != EnumAppSide.Server) return;
@@ -1091,17 +1137,15 @@ public static class MetPatches
         }
     }
 
-    [HarmonyPatch(typeof(CollectibleBehaviorQuenchable), nameof(CollectibleBehaviorQuenchable.GetShatterChance))]
     public static class ShatterChancePatch
     {
-        public static void Postfix(ref float __result)
+        public static float ScaleForRoll(float vanilla)
         {
-            if (quenchingPlayer == null) return;
-            float vanilla = __result;
+            if (quenchingPlayer == null) return vanilla;
             double factor = MetDomain.ShatterFactor(MetLevel(quenchingPlayer),
                 Knob(MetDomain.ShatterFactorUntrained, 1.5),
                 Knob(MetDomain.ShatterFactorGm, 0.4));
-            __result = (float)(__result * factor);
+            float scaled = (float)(vanilla * factor);
 
             // LGD-356 asked for this. The roll itself is vanilla's and reports nothing, so a
             // shatter was unprovable: the only evidence anyone had was a player saying his
@@ -1110,13 +1154,14 @@ public static class MetPatches
             // difference between "the mechanic worked and he was unlucky" and the defect above.
             // Throttled per player, because IsGettingCooled runs on every cooling tick.
             var api = quenchingPlayer.Entity?.Api;
-            if (api == null) return;
+            if (api == null) return scaled;
             long now = api.World.ElapsedMilliseconds;
             string uid = quenchingPlayer.PlayerUID;
-            if (lastShatterLog.TryGetValue(uid, out long last) && now - last < 10000) return;
+            if (lastShatterLog.TryGetValue(uid, out long last) && now - last < 10000) return scaled;
             lastShatterLog[uid] = now;
             TcmLog.Cat(api, "met",
-                $"quench roll for {quenchingPlayer.PlayerName}: vanilla {vanilla:0.###} x{factor:0.##} -> {__result:0.###} (MET level {MetLevel(quenchingPlayer)})");
+                $"quench roll for {quenchingPlayer.PlayerName}: vanilla {vanilla:0.###} x{factor:0.##} -> {scaled:0.###} (MET level {MetLevel(quenchingPlayer)})");
+            return scaled;
         }
     }
 

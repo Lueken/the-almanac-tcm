@@ -140,6 +140,14 @@ public static class PotPatches
         }
         else TcmLog.Warn(api, "POT clayforming seam not found (BlockEntityClayForm.CheckIfFinished); falling back to the onitemclayformed listener, which never fires for ground-storable ware");
 
+        BeehiveFuel.Patch(api, harmony);
+        var conversion = AccessTools.DeclaredMethod(typeof(BlockEntityBeeHiveKiln), "ConvertItemToBurned");
+        if (conversion != null)
+            harmony.Patch(conversion,
+                prefix: new HarmonyMethod(typeof(PotPatches), nameof(BeehivePrefix)),
+                postfix: new HarmonyMethod(typeof(PotPatches), nameof(BeehivePostfix)));
+        else TcmLog.Warn(api, "POT beehive firing conversion unavailable");
+
         // Pit firing (#2): capture the igniter at TryIgnite, grant at OnFired. Both are DECLARED on
         // BlockEntityPitKiln (the override rule does not bite here, but stay explicit). The OnFired
         // pair also carries the former's mark across vanilla's SmeltedStack clone.
@@ -339,6 +347,31 @@ public static class PotPatches
         }
         __state = captured;
     }
+
+    public static void BeehivePrefix(ItemSlot itemSlot, out ItemStack? __state)
+        => __state = itemSlot?.Itemstack;
+
+    public static void BeehivePostfix(BlockEntityBeeHiveKiln __instance, ItemSlot itemSlot, ItemStack? __state)
+    {
+        var fired = itemSlot?.Itemstack;
+        if (__instance.Api?.Side != EnumAppSide.Server || fired == null || __state == null
+            || fired.Collectible == __state.Collectible) return;
+        if (PotBonusPatches.PackOf(__state) is string mark)
+        {
+            PotBonusPatches.ApplyPacked(fired, mark);
+            itemSlot!.MarkDirty();
+        }
+        var burner = BeehiveFuel.ForBurn(__instance);
+        if (burner == null) return;
+        var player = __instance.Api.World.PlayerByUid(burner.Uid);
+        int context = HashCode.Combine("beehive-fired", System.Threading.Interlocked.Increment(ref beehiveConversions));
+        if (player != null)
+            Core?.Ledger?.Log(player, PotDomain.Code, PotDomain.TechFiring, context);
+        else
+            Core?.Ledger?.LogOffline(burner.Uid, burner.Name, PotDomain.Code, PotDomain.TechFiring, context);
+    }
+
+    private static int beehiveConversions;
 
     /// <summary>Unattended completion. Vanilla only converts ware when IsValidPitKiln held, so if
     /// nothing fired we bank nothing (success gate for free). Two separate things happen here and

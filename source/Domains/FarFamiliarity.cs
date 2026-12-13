@@ -225,7 +225,7 @@ public static class FarFamiliarity
     public static IReadOnlyDictionary<string, int>? KnowledgeOf(ICoreAPI api, IPlayer? player)
     {
         if (api.Side == EnumAppSide.Server)
-            return AlmanacTcmModSystem.ServerInstance?.Server?.GetDomainSet(player)?.Knowledge;
+            return player == null ? null : AlmanacTcmModSystem.ServerInstance?.Server?.GetDomainSet(player)?.Knowledge;
         return AlmanacTcmModSystem.ClientInstance?.Client?.Knowledge;
     }
 
@@ -299,9 +299,23 @@ public static class FarFamiliarity
         var set = server?.GetDomainSet(player);
         if (server == null || set == null) return;
 
+        CreditHarvest(sapi, cropId, set.Knowledge, (key, value) => server.SetKnowledge(player, key, value));
+    }
+
+    internal static void BumpOfflineHarvest(ICoreServerAPI sapi, string uid, string cropId)
+    {
+        var server = AlmanacTcmModSystem.ServerInstance?.Server;
+        if (server == null || !server.OfflineDomainSets.TryGetValue(uid, out var saved)) return;
+        var knowledge = saved.Knowledge ??= new();
+        CreditHarvest(sapi, cropId, knowledge, (key, value) => knowledge[key] = value);
+    }
+
+    private static void CreditHarvest(ICoreServerAPI sapi, string cropId, IReadOnlyDictionary<string, int> knowledge,
+        System.Action<string, int> write)
+    {
         var cfg = AlmanacTcmModSystem.ServerInstance?.GlobalConfig;
         string key = KeyPrefix + cropId;
-        int cur = set.Knowledge.TryGetValue(key, out int n) ? n : 0;
+        int cur = knowledge.TryGetValue(key, out int n) ? n : 0;
         int cap = cfg?.FamCountCap ?? 500;
         if (cur >= cap) return;
 
@@ -310,7 +324,7 @@ public static class FarFamiliarity
         int perDay = System.Math.Max(1, cfg?.FamMaxCreditsPerDay ?? 1);
         int today = (int)sapi.World.Calendar.TotalDays;
         string dayKey = DayKeyPrefix + cropId;
-        int packed = set.Knowledge.TryGetValue(dayKey, out int p) ? p : -1;
+        int packed = knowledge.TryGetValue(dayKey, out int p) ? p : -1;
         int lastDay = packed >= 0 ? packed / DayPack : -1;
         int takenToday = packed >= 0 ? packed % DayPack : 0;
 
@@ -324,8 +338,8 @@ public static class FarFamiliarity
             takenToday = 1;
         }
 
-        server.SetKnowledge(player, dayKey, today * DayPack + System.Math.Min(takenToday, DayPack - 1));
-        server.SetKnowledge(player, key, cur + 1);
+        write(dayKey, today * DayPack + System.Math.Min(takenToday, DayPack - 1));
+        write(key, cur + 1);
     }
 
     /// <summary>Radix for packing (day, credits-taken-that-day) into one synced int. Also the

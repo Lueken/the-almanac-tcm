@@ -49,10 +49,11 @@ public static class BrePatches
     /// across days and restarts.</summary>
     private static Dictionary<string, string> sealOwners = new();
 
-    private static string PosKey(BlockPos pos) => $"{pos.X}/{pos.Y}/{pos.Z}";
+    private static string PosKey(BlockPos pos) => $"{pos.X}/{pos.InternalY}/{pos.Z}";
 
     public static void RegisterServer(ICoreServerAPI api)
     {
+        sealOwners = new();
         sapi = api;
         serverWorld = api.World;
         api.Event.SaveGameLoaded += () =>
@@ -78,6 +79,7 @@ public static class BrePatches
         if (tb != null)
         {
             harmony.Patch(AccessTools.DeclaredMethod(tb, "OnReceivedClientPacket"),
+                prefix: new HarmonyMethod(AccessTools.Method(typeof(BrePatches), nameof(SealPrefix))),
                 postfix: new HarmonyMethod(AccessTools.Method(typeof(BrePatches), nameof(BarrelSealPostfix))));
             harmony.Patch(AccessTools.DeclaredMethod(tb, "OnEvery3Second"),
                 prefix: new HarmonyMethod(AccessTools.Method(typeof(BrePatches), nameof(FermentPrefix))),
@@ -115,7 +117,8 @@ public static class BrePatches
             var fbrk = AccessTools.DeclaredMethod(tf, "OnBlockBroken");
             var fto = AccessTools.DeclaredMethod(tf, "ToTreeAttributes");
             var ffrom = AccessTools.DeclaredMethod(tf, "FromTreeAttributes");
-            if (pkt != null) harmony.Patch(pkt, postfix: new HarmonyMethod(AccessTools.Method(typeof(BrePatches), nameof(FermenterSealPostfix))));
+            if (pkt != null) harmony.Patch(pkt, prefix: new HarmonyMethod(AccessTools.Method(typeof(BrePatches), nameof(SealPrefix))),
+                postfix: new HarmonyMethod(AccessTools.Method(typeof(BrePatches), nameof(FermenterSealPostfix))));
             if (tick != null) harmony.Patch(tick,
                 prefix: new HarmonyMethod(AccessTools.Method(typeof(BrePatches), nameof(FermenterTickPrefix))),
                 postfix: new HarmonyMethod(AccessTools.Method(typeof(BrePatches), nameof(FermenterTickPostfix))));
@@ -209,9 +212,13 @@ public static class BrePatches
     /// schedule off it), null for everything routed elsewhere or inert.</summary>
     private static bool? StoreAndGrantSeal(ICoreAPI api, BlockPos pos, IPlayer player, BarrelRecipe? recipe)
     {
+        // A new seal retires all turn/owner state from the previous contents,
+        // including when the new batch is tanning or another non-ferment.
+        BreTurnSystem.Drop(pos);
+        sealOwners.Remove(PosKey(pos));
         if (player == null || recipe?.Output?.ResolvedItemStack?.Collectible == null) return null;
         string code = recipe.Output.ResolvedItemStack.Collectible.Code?.ToString() ?? "ferment";
-        int cx = HashCode.Combine("ferment", code, (serverWorld?.ElapsedMilliseconds ?? 0) / 60000);
+        int cx = HashCode.Combine("ferment", pos.GetHashCode(), code, (serverWorld?.ElapsedMilliseconds ?? 0) / 60000);
 
         // Leather tanning is a barrel seal, but it is HUN's verb (butchery -> tanning), not BRE.
         if (IsTanning(code))
@@ -277,7 +284,7 @@ public static class BrePatches
     /// <summary>Completion-time effects, no ledger touch (works offline): the spoilage taper voids
     /// the batch by the sealer's frozen rank, else dock portions (Untrained) and stamp the Brewer's
     /// Mark on solids. Called once, when a sealed vessel crafts.</summary>
-    private static void CompletionEffects(ICoreAPI api, BlockPos pos, ItemSlot? outSlot)
+    private static void CompletionEffects(ICoreAPI api, BlockPos pos, ItemSlot? outSlot, ItemSlot? solidSlot)
     {
         string key = PosKey(pos);
         if (!sealOwners.TryGetValue(key, out string? packed) || packed == null) return;
@@ -294,7 +301,15 @@ public static class BrePatches
         if (BreTurnSystem.ConsumeSpoiled(pos))
         {
             var rot = api.World.GetItem(new AssetLocation("game:rot"));
-            outSlot!.Itemstack = rot != null ? new ItemStack(rot, Math.Max(1, stack.StackSize / 2)) : null;
+            var liquid = BlockLiquidContainerBase.GetContainableProps(stack);
+            var quantity = liquid == null ? stack.StackSize : (int)(stack.StackSize / Math.Max(1f, liquid.ItemsPerLitre));
+            outSlot!.Itemstack = null;
+            if (rot != null)
+            {
+                var spoiled = new ItemStack(rot, Math.Max(1, quantity / 2));
+                if (solidSlot is { Empty: true }) { solidSlot.Itemstack = spoiled; solidSlot.MarkDirty(); }
+                else api.World.SpawnItemEntity(spoiled, pos);
+            }
             outSlot.MarkDirty();
             TcmLog.Cat(api, "bre", $"seal at {pos} went to rot: a turn went untended past its window");
             return;
@@ -335,9 +350,15 @@ public static class BrePatches
 
     // ------------------------------------------------------------ barrel hooks (direct cast)
 
-    public static void BarrelSealPostfix(BlockEntity __instance, IPlayer player, int packetid)
+    public static void SealPrefix(BlockEntity __instance, int packetid, out bool __state)
     {
-        if (packetid != 1337 || __instance is not BlockEntityBarrel be || be.Api?.Side != EnumAppSide.Server) return;
+        __state = packetid == 1337 && __instance?.Api?.Side == EnumAppSide.Server
+            && !BreTurnSystem.VesselSealed(__instance);
+    }
+
+    public static void BarrelSealPostfix(BlockEntity __instance, IPlayer player, int packetid, bool __state)
+    {
+        if (!__state || __instance is not BlockEntityBarrel be || !be.Sealed) return;
         bool? preserve = StoreAndGrantSeal(be.Api, be.Pos, player, be.CurrentRecipe);
         if (preserve != null) BreTurnSystem.OnSealed(be, player, preserve.Value);
     }
@@ -358,10 +379,7 @@ public static class BrePatches
     public static void FermentPostfix(BlockEntity __instance, string? __state)
     {
         if (__state == null || __instance is not BlockEntityBarrel be || be.Api?.Side != EnumAppSide.Server) return;
-        var outSlot = be.Inventory?[0];
-        // Crafted this tick iff slot 0 now holds the expected output code (was the input before).
-        if (outSlot?.Itemstack?.Collectible?.Code?.ToString() != __state) return;
-        CompletionEffects(be.Api, be.Pos, outSlot);
+        if (!be.Sealed) FinishBatch(be, be.Inventory, __state);
     }
 
     /// <summary>A sealed vessel destroyed before completion (broken, or burned in a fire) leaves an
@@ -370,7 +388,12 @@ public static class BrePatches
     /// contents on break. No exploit either way. A no-op if completion already consumed the entry.</summary>
     public static void VesselBrokenPostfix(BlockEntity __instance)
     {
-        if (__instance?.Api?.Side != EnumAppSide.Server) return;
+        if (__instance?.Api == null) return;
+        if (__instance.Api.Side == EnumAppSide.Client)
+        {
+            BreTurnSystem.DropDisplay(__instance.Pos);
+            return;
+        }
         BreTurnSystem.Drop(__instance.Pos);
         if (sealOwners.Remove(PosKey(__instance.Pos)))
             TcmLog.Cat(__instance.Api, "bre", $"sealed vessel at {__instance.Pos} destroyed pre-completion; owner entry dropped (seal XP kept)");
@@ -398,9 +421,9 @@ public static class BrePatches
         return (s, r, inv);
     }
 
-    public static void FermenterSealPostfix(BlockEntity __instance, IPlayer player, int packetid)
+    public static void FermenterSealPostfix(BlockEntity __instance, IPlayer player, int packetid, bool __state)
     {
-        if (packetid != 1337 || __instance?.Api?.Side != EnumAppSide.Server) return;
+        if (!__state || !BreTurnSystem.VesselSealed(__instance)) return;
         bool? preserve = StoreAndGrantSeal(__instance.Api, __instance.Pos, player, ReadFermenter(__instance).recipe);
         if (preserve != null) BreTurnSystem.OnSealed(__instance, player, preserve.Value);
     }
@@ -419,6 +442,20 @@ public static class BrePatches
         return true;
     }
 
+    private static void FinishBatch(BlockEntity vessel, IInventory? inventory, string expected)
+    {
+        if (inventory == null || inventory.Count == 0) return;
+        foreach (var slot in inventory)
+        {
+            if (slot.Itemstack?.Collectible.Code.ToString() != expected) continue;
+            CompletionEffects(vessel.Api, vessel.Pos, slot, inventory[0]);
+            break;
+        }
+        BreTurnSystem.Drop(vessel.Pos);
+        sealOwners.Remove(PosKey(vessel.Pos));
+        vessel.MarkDirty(true);
+    }
+
     public static bool FermenterTendPrefix(IWorldAccessor world, IPlayer byPlayer, BlockSelection blockSel, ref bool __result)
         => BreTurnSystem.TryTend(world, byPlayer, blockSel, ref __result);
 
@@ -431,10 +468,8 @@ public static class BrePatches
     public static void FermenterTickPostfix(BlockEntity __instance, string? __state)
     {
         if (__state == null || __instance?.Api?.Side != EnumAppSide.Server) return;
-        var inv = ReadFermenter(__instance).inv;
-        var outSlot = inv != null && inv.Count > 0 ? inv[0] : null;
-        if (outSlot?.Itemstack?.Collectible?.Code?.ToString() != __state) return;
-        CompletionEffects(__instance.Api, __instance.Pos, outSlot);
+        var vessel = ReadFermenter(__instance);
+        if (!vessel.sealed_) FinishBatch(__instance, vessel.inv, __state);
     }
 
     // ------------------------------------------------------------ Brewer's Mark tooltip
